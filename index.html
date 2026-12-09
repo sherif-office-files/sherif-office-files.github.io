@@ -328,7 +328,50 @@ async function arcSave(){const p=clients.find(x=>x.id===archiveClient);if(!p||!a
  await reload();archiveView();say('تم إيداع '+recs.length+' ملف'+(skipped?' · تم تجاهل '+skipped+' ملف مكرر (نفس الاسم والحجم)':''))}
 
 /* ----- استيراد البيانات من ملف JSON ----- */
+/* ===== نسخة احتياطية كاملة واسترجاعها ===== */
+const BK_TYPE='jalsa-office-backup',BK_STORES=['clients','cases','files','archive'],BK_LAST='jalsa-lastbackup-v1';
+async function sha256hex(buf){if(!globalThis.crypto?.subtle)return '';const h=await crypto.subtle.digest('SHA-256',buf);return [...new Uint8Array(h)].map(x=>x.toString(16).padStart(2,'0')).join('')}
+async function bkPack(blob){const buf=await blob.arrayBuffer();return {type:blob.type||'',size:buf.byteLength,sha256:await sha256hex(buf),b64:u8b64(new Uint8Array(buf))}}
+async function bkUnpack(o){const bin=atob(o.b64||''),u=new Uint8Array(bin.length);for(let j=0;j<bin.length;j++)u[j]=bin.charCodeAt(j);if(u.length!==o.size)throw Error('size');if(o.sha256&&await sha256hex(u)!==o.sha256)throw Error('hash');return new Blob([u],{type:o.type||''})}
+async function bkMake(){await reload();let parts=[],size=0;const chunks=[],counts={};
+ const push=s=>{parts.push(s);size+=s.length;if(size>8e6){chunks.push(new Blob(parts));parts=[];size=0}};
+ push('{"type":"'+BK_TYPE+'","version":1,"created":'+JSON.stringify(now())+',"app":"jalsa-v12","records":[\n');let first=true;
+ const emit=o=>{push((first?'':',\n')+JSON.stringify(o));first=false};
+ for(const s of BK_STORES){const ids=await runTx([s],'readonly',t=>t.objectStore(s).getAllKeys());counts[s]=0;
+  for(const id of ids){const rec=await runTx([s],'readonly',t=>t.objectStore(s).get(id));if(!rec)continue;
+   if(s==='files'||s==='archive'){const {blob,...rest}=rec;emit({s,d:rest,b:blob?await bkPack(blob):null})}else emit({s,d:rec});counts[s]++}}
+ push('\n],"counts":'+JSON.stringify(counts)+',"end":true}\n');chunks.push(new Blob(parts));
+ return {blob:new Blob(chunks,{type:'application/json'}),counts}}
+const bkName=()=>{const d=new Date(),p=n=>String(n).padStart(2,'0');return 'office-backup-'+d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes())+'.json'};
+async function backupDownload(share){if(!isAdmin()){say('النسخة الاحتياطية للحساب الرئيسي فقط');return}
+ say('جارٍ تجهيز النسخة الاحتياطية…');try{const {blob,counts}=await bkMake(),name=bkName();
+  const file=new File([blob],name,{type:'application/json'});let shared=false;
+  if(share&&navigator.canShare&&navigator.canShare({files:[file]})){try{await navigator.share({files:[file],title:name});shared=true}catch(e){if(e&&e.name==='AbortError'){say('أُلغيت المشاركة');return}}}
+  if(!shared)dl(blob,name);
+  localStorage.setItem(BK_LAST,JSON.stringify({at:now(),name,size:blob.size,counts}));
+  say('تم تجهيز النسخة: '+name+' · '+fmtSize(blob.size)+' · '+counts.cases+' قضية، '+counts.clients+' موكّل، '+counts.files+' مرفق قضايا، '+counts.archive+' ملف أرشيف. تأكد أن الملف حُفظ على جهازك.');
+  if(view==='settings')settingsView0()}catch(e){say('تعذّر إنشاء النسخة الاحتياطية: '+(e&&e.message||e))}}
+function bkSection(){if(!isAdmin())return '';let l=null;try{l=JSON.parse(localStorage.getItem(BK_LAST)||'null')}catch{}
+ return '<section id="bkBox"><h1>نسخة احتياطية</h1><p class="hint">ملف واحد يحفظ كل شيء: القضايا والموكّلين وكل المرفقات والمذكرات بمحتواها وأرشيف الموكّلين وروابط الموكّلين المتعددين. احفظه خارج التطبيق (الملفات أو Google Drive) قبل أي دمج. للاسترجاع استخدم زر الاستيراد أدناه. لا تشمل كلمات مرور الحسابات (تُنشأ من جديد عند الحاجة).</p>'+(l?'<p class="hint">آخر نسخة على هذا الجهاز: '+E(new Date(l.at).toLocaleString('ar'))+' · '+E(fmtSize(l.size))+' · '+l.counts.cases+' قضية</p>':'<p class="hint"><strong>لم تُحفظ أي نسخة احتياطية من هذا الجهاز بعد.</strong></p>')+'<div class="actions">'+btn('backup','نسخة احتياطية (تنزيل ملف)','','')+((navigator.canShare)?btn('backupshare','مشاركة / حفظ في الملفات'):'')+'</div></section>'}
+async function* bkLines(file){const rd=file.stream().getReader(),dec=new TextDecoder();let buf='';for(;;){const {done,value}=await rd.read();if(done)break;buf+=dec.decode(value,{stream:true});let i;while((i=buf.indexOf('\n'))>=0){yield buf.slice(0,i);buf=buf.slice(i+1)}}buf+=dec.decode();if(buf)yield buf}
+async function bkScan(file,onRec){let n=0,head=false,counts=null,ended=false;
+ for await(const raw of bkLines(file)){const line=raw.trim();if(!line)continue;
+  if(!head){if(!line.startsWith('{"type":"'+BK_TYPE+'"'))throw Error('ليس ملف نسخة احتياطية');const h=JSON.parse(line+']}');if(h.version!==1)throw Error('إصدار غير مدعوم');head=true;continue}
+  if(line.startsWith('],')){const f=JSON.parse('{"r":['+line);counts=f.counts;ended=f.end===true;continue}
+  const r=JSON.parse(line.replace(/,$/,''));if(!BK_STORES.includes(r.s)||!r.d||typeof r.d.id!=='string')throw Error('سجل تالف');await onRec(r);n++}
+ if(!ended||!counts)throw Error('الملف ناقص (لم يكتمل تنزيله أو حفظه)');return {n,counts}}
+async function bkRestore(file){if(!isAdmin()){say('الاسترجاع للحساب الرئيسي فقط');return}
+ say('جارٍ فحص الملف…');const seen={clients:new Set(),cases:new Set(),files:new Set(),archive:new Set()},got={clients:0,cases:0,files:0,archive:0};
+ try{const r=await bkScan(file,async x=>{if(x.b)await bkUnpack(x.b);seen[x.s].add(x.d.id);got[x.s]++});
+  for(const s of BK_STORES)if((r.counts[s]||0)!==got[s])throw Error('عدد السجلات لا يطابق')}catch(e){say('الملف غير سليم ولم يتغير شيء: '+(e&&e.message||e));return}
+ await reload();const msg='الملف سليم: '+got.cases+' قضية، '+got.clients+' موكّل، '+got.files+' مرفق قضايا، '+got.archive+' ملف أرشيف.\n\nموافق = استرجاع كامل: تصبح بيانات المكتب مطابقة للنسخة تمامًا (ما أُضيف بعد النسخة أو حُذف منها يُزال أو يعود، ويُطبَّق على السحابة وكل الأجهزة).\nإلغاء = خيارات أخرى.';
+ let replace=confirm(msg);if(!replace&&!confirm('دمج فقط: إعادة كل ما في النسخة دون حذف أي شيء موجود حاليًا؟'))return;
+ say('جارٍ الاسترجاع…');let n=0;
+ try{await bkScan(file,async x=>{const rec=x.b?{...x.d,blob:await bkUnpack(x.b)}:x.d;await runTx([x.s],'readwrite',t=>t.objectStore(x.s).put(rec));n++});
+  let removed=0;if(replace){for(const s of BK_STORES){const ids=await runTx([s],'readonly',t=>t.objectStore(s).getAllKeys());for(const id of ids)if(!seen[s].has(id)){await runTx([s],'readwrite',t=>t.objectStore(s).delete(id));removed++}}}
+  await reload();settingsView();say('تم الاسترجاع: '+n+' سجل'+(replace?' · أُزيل '+removed+' سجل غير موجود في النسخة':'')+'.')}catch(e){await reload();settingsView();say('توقف الاسترجاع: '+(e&&e.message||e)+'. أعد المحاولة بنفس الملف.')}}
 async function importData(file){
+ try{if((await file.slice(0,80).text()).startsWith('{"type":"'+BK_TYPE+'"')){await bkRestore(file);return}}catch{}
  let data;try{data=JSON.parse(await file.text())}catch(e){say('الملف ليس JSON صالحًا.');return}
  const inClients=Array.isArray(data.clients)?data.clients:[],inCases=Array.isArray(data.cases)?data.cases:[];
  if(!inClients.length&&!inCases.length){say('لا توجد بيانات قضايا أو موكّلين في الملف.');return}
@@ -359,7 +402,7 @@ async function importData(file){
 /* ----- الإعدادات: الحساب، التكرار، الروابط ----- */
 function settingsView(){settingsView0();loadCloudBox()}
 function settingsView0(){view='settings';nav();const a=readAuth()||{};
- root.innerHTML='<section><h1>الحساب</h1><p>المستخدم: <strong>'+E(a.user||'')+'</strong> · '+(isAdmin()?'الحساب الرئيسي (تعديل وحذف وإضافة)':'حساب إضافة فقط')+'</p><div class="fields"><label>كلمة المرور الحالية<input id="pwOld" type="password" autocomplete="current-password"></label><label>كلمة المرور الجديدة<input id="pwNew" type="password" autocomplete="new-password"></label></div><div class="actions">'+btn('chpw','تغيير كلمة المرور','','')+btn('logout','تسجيل الخروج')+(installEvt?btn('install','تثبيت التطبيق على الجهاز'):'')+'</div><p class="hint">'+(cloudMode?'كلمة المرور تحمي الدخول. بيانات المكتب محفوظة على السحابة ومتزامنة بين الأجهزة، ونسخة منها على هذا الجهاز.':'كلمة المرور تحمي الدخول من الواجهة فقط؛ البيانات محفوظة داخل متصفح هذا الجهاز.')+'</p></section>'+cloudSection()+'<section><h1>فحص التكرار</h1><p class="hint">يبحث عن موكّلين مكررين (نفس الاسم) وقضايا مكررة (نفس الرقم والمحكمة) وملفات مكررة (نفس الاسم والحجم).</p>'+btn('dedupe','فحص التكرار','','')+'<div id="dedupeOut"></div></section><section><h1>فحص الروابط والبيانات</h1><p class="hint">يتأكد أن كل قضية مرتبطة بموكّل، وأن كل مرفق له محتوى محفوظ.</p>'+btn('linkcheck','فحص الآن','','')+'<div id="linkOut"></div></section><section><h1>استيراد البيانات</h1><p class="hint">يقرأ ملف JSON من الجهاز ويضيف القضايا والموكّلين المسجلين فيه. القضايا المكررة (نفس الرقم والمحكمة) والموكّلون المكررون (نفس الاسم) لا يتكررون.</p>'+btn('import','اختيار ملف الاستيراد (JSON)','','')+'<input id="importFile" type="file" accept=".json,application/json" style="position:absolute;width:1px;height:1px;opacity:0"></section>'}
+ root.innerHTML='<section><h1>الحساب</h1><p>المستخدم: <strong>'+E(a.user||'')+'</strong> · '+(isAdmin()?'الحساب الرئيسي (تعديل وحذف وإضافة)':'حساب إضافة فقط')+'</p><div class="fields"><label>كلمة المرور الحالية<input id="pwOld" type="password" autocomplete="current-password"></label><label>كلمة المرور الجديدة<input id="pwNew" type="password" autocomplete="new-password"></label></div><div class="actions">'+btn('chpw','تغيير كلمة المرور','','')+btn('logout','تسجيل الخروج')+(installEvt?btn('install','تثبيت التطبيق على الجهاز'):'')+'</div><p class="hint">'+(cloudMode?'كلمة المرور تحمي الدخول. بيانات المكتب محفوظة على السحابة ومتزامنة بين الأجهزة، ونسخة منها على هذا الجهاز.':'كلمة المرور تحمي الدخول من الواجهة فقط؛ البيانات محفوظة داخل متصفح هذا الجهاز.')+'</p></section>'+cloudSection()+bkSection()+'<section><h1>فحص التكرار</h1><p class="hint">يبحث عن موكّلين مكررين (نفس الاسم) وقضايا مكررة (نفس الرقم والمحكمة) وملفات مكررة (نفس الاسم والحجم).</p>'+btn('dedupe','فحص التكرار','','')+'<div id="dedupeOut"></div></section><section><h1>فحص الروابط والبيانات</h1><p class="hint">يتأكد أن كل قضية مرتبطة بموكّل، وأن كل مرفق له محتوى محفوظ.</p>'+btn('linkcheck','فحص الآن','','')+'<div id="linkOut"></div></section><section><h1>استيراد البيانات / استرجاع نسخة احتياطية</h1><p class="hint">إن كان الملف نسخة احتياطية من التطبيق يُسترجع كل شيء كما كان. غير ذلك: يقرأ ملف JSON من الجهاز ويضيف القضايا والموكّلين المسجلين فيه. القضايا المكررة (نفس الرقم والمحكمة) والموكّلون المكررون (نفس الاسم) لا يتكررون.</p>'+btn('import','اختيار ملف الاستيراد (JSON)','','')+'<input id="importFile" type="file" accept=".json,application/json" style="position:absolute;width:1px;height:1px;opacity:0"></section>'}
 function dupGroups(){const norm2=s=>norm(s).replace(/\s+/g,' ').toLowerCase();
  const byName={};clients.forEach(c=>{const k=norm2(c.name);if(k)(byName[k]=byName[k]||[]).push(c)});
  const cl=Object.values(byName).filter(g=>g.length>1).map(g=>g.sort((a,b)=>cases.filter(x=>hasClient(x,b.id)).length-cases.filter(x=>hasClient(x,a.id)).length||(!!b.phone-!!a.phone)));
@@ -414,6 +457,8 @@ async function extraAct(a,id){if(['syncnow','approve','reject','revoke','rmacct'
  case 'dedupefiles':if(!confirm('حذف الملفات المكررة والإبقاء على نسخة واحدة من كل ملف؟'))return true;await dedupeFiles();await reload();settingsView();dedupeScan();say('تم حذف الملفات المكررة');return true;
  case 'linkcheck':await linkCheck();return true;
  case 'linkfix':await linkFix();await reload();settingsView();await linkCheck();say('تم الإصلاح');return true;
+ case 'backup':await backupDownload(false);return true;
+ case 'backupshare':await backupDownload(true);return true;
  case 'import':{const inp=$('importFile');inp.value='';inp.onchange=async()=>{const f=inp.files[0];if(f)await importData(f)};inp.click();return true}}
  return false}
 
