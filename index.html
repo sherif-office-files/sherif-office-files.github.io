@@ -129,27 +129,33 @@ const fmtSize=n=>n>1048576?(n/1048576).toFixed(1)+' MB':Math.max(1,Math.ceil(n/1
 const enc=new TextEncoder(),b64=a=>btoa(String.fromCharCode(...new Uint8Array(a)));
 const rnd=n=>crypto.getRandomValues(new Uint8Array(n));
 async function hashPw(pw,salt){if(globalThis.crypto?.subtle){const k=await crypto.subtle.importKey('raw',enc.encode(pw),'PBKDF2',false,['deriveBits']);return b64(await crypto.subtle.deriveBits({name:'PBKDF2',salt:Uint8Array.from(atob(salt),c=>c.charCodeAt(0)),iterations:150000,hash:'SHA-256'},k,256))}let h=5381;for(const ch of salt+pw)h=((h<<5)+h+ch.charCodeAt(0))|0;return 'w'+h}
-const readAuth=()=>{try{return JSON.parse(localStorage.getItem(AUTH)||'null')}catch{return null}};
+const ACCTS='jalsa-accounts-v1';
+function getAccts(){try{const x=JSON.parse(localStorage.getItem(ACCTS)||'null');if(Array.isArray(x))return x}catch{}try{const o=JSON.parse(localStorage.getItem(AUTH)||'null');return o&&o.user?[o]:[]}catch{return[]}}
+const saveAccts=l=>localStorage.setItem(ACCTS,JSON.stringify(l));
+const curUser=()=>sessionStorage.getItem('jalsa-user');
+const readAuth=()=>{const l=getAccts();return l.find(x=>x.user===curUser())||l[0]||null};
+function updAcct(u,patch){const l=getAccts().map(x=>x.user===u?{...x,...patch}:x);saveAccts(l)}
 function gateBox(inner){$('gate').innerHTML='<div class="gatebg"><form class="gatebox" id="gform" autocomplete="on"><img alt="" width="84" height="84" src="'+document.querySelector('link[rel=apple-touch-icon]').href+'"><h1>صالحة الجابري</h1>'+inner+'<p id="gmsg" class="gmsg" role="alert"></p></form></div>'}
 const gmsg=t=>{$('gmsg').textContent=t};
 let fails=0,lockUntil=0;
-function enter(){sessionStorage.setItem('jalsa-ok','1');$('gate').innerHTML='';document.querySelector('main').hidden=false;$('logout').hidden=false;init()}
-function setupForm(){gateBox('<p class="hint">أول استخدام: أنشئ اسم مستخدم وكلمة مرور لحماية التطبيق.</p><label>اسم المستخدم<input id="gu" autocomplete="username" required></label><label>كلمة المرور (6 أحرف على الأقل)<input id="gp" type="password" autocomplete="new-password" required minlength="6"></label><label>تأكيد كلمة المرور<input id="gp2" type="password" autocomplete="new-password" required></label><button>إنشاء الحساب</button>');
- $('gform').onsubmit=async e=>{e.preventDefault();const u=$('gu').value.trim(),p=$('gp').value;if(!u)return gmsg('أدخل اسم المستخدم');if(p.length<6)return gmsg('كلمة المرور أقل من 6 أحرف');if(p!==$('gp2').value)return gmsg('كلمتا المرور غير متطابقتين');
+function enter(u){sessionStorage.setItem('jalsa-ok','1');if(u)sessionStorage.setItem('jalsa-user',u);$('gate').innerHTML='';document.querySelector('main').hidden=false;$('logout').hidden=false;init()}
+function setupForm(){const more=getAccts().length>0;gateBox('<p class="hint">'+(more?'إنشاء حساب جديد. كل الحسابات على هذا الجهاز تفتح نفس ملفات المكتب.':'أول استخدام: أنشئ اسم مستخدم وكلمة مرور لحماية التطبيق.')+'</p><label>اسم المستخدم<input id="gu" autocomplete="username" required></label><label>كلمة المرور (6 أحرف على الأقل)<input id="gp" type="password" autocomplete="new-password" required minlength="6"></label><label>تأكيد كلمة المرور<input id="gp2" type="password" autocomplete="new-password" required></label><button>إنشاء الحساب</button>'+(more?'<button type="button" class="link" id="back">رجوع</button>':''));
+ if(more)$('back').onclick=loginForm;
+ $('gform').onsubmit=async e=>{e.preventDefault();const u=$('gu').value.trim().toLowerCase(),p=$('gp').value;if(!u)return gmsg('أدخل اسم المستخدم');if(getAccts().some(x=>x.user===u))return gmsg('اسم المستخدم مستخدم بالفعل');if(p.length<6)return gmsg('كلمة المرور أقل من 6 أحرف');if(p!==$('gp2').value)return gmsg('كلمتا المرور غير متطابقتين');
   const salt=b64(rnd(16)),rsalt=b64(rnd(16)),alpha='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',code=[...rnd(12)].map(x=>alpha[x%alpha.length]).join('').replace(/(.{4})(?=.)/g,'$1-');
-  localStorage.setItem(AUTH,JSON.stringify({user:u.toLowerCase(),salt,hash:await hashPw(p,salt),rsalt,rhash:await hashPw(code.replace(/-/g,''),rsalt)}));
-  gateBox('<p><strong>احتفظ برمز الاسترجاع هذا</strong> (يظهر مرة واحدة فقط). تحتاجه لو نسيت كلمة المرور:</p><p class="code" dir="ltr">'+code+'</p><button id="gok">حفظته، متابعة</button>');$('gform').onsubmit=ev=>{ev.preventDefault();enter()}}}
-function loginForm(){gateBox('<label>اسم المستخدم<input id="gu" autocomplete="username" required></label><label>كلمة المرور<input id="gp" type="password" autocomplete="current-password" required></label><button>دخول</button><button type="button" class="link" id="forgot">نسيت كلمة المرور؟</button>');
- $('forgot').onclick=recoveryForm;
- $('gform').onsubmit=async e=>{e.preventDefault();const a=readAuth();if(Date.now()<lockUntil)return gmsg('محاولات كثيرة. انتظر '+Math.ceil((lockUntil-Date.now())/1000)+' ثانية');
-  const ok=$('gu').value.trim().toLowerCase()===a.user&&await hashPw($('gp').value,a.salt)===a.hash;if(ok){fails=0;enter();return}
+  const acct={user:u,salt,hash:await hashPw(p,salt),rsalt,rhash:await hashPw(code.replace(/-/g,''),rsalt)};saveAccts(getAccts().concat([acct]));
+  gateBox('<p><strong>احتفظ برمز الاسترجاع هذا</strong> (يظهر مرة واحدة فقط). تحتاجه لو نسيت كلمة المرور:</p><p class="code" dir="ltr">'+code+'</p><button id="gok">حفظته، متابعة</button>');$('gform').onsubmit=ev=>{ev.preventDefault();enter(u)}}}
+function loginForm(){gateBox('<label>اسم المستخدم<input id="gu" autocomplete="username" required></label><label>كلمة المرور<input id="gp" type="password" autocomplete="current-password" required></label><button>دخول</button><button type="button" class="link" id="newacc">إنشاء حساب جديد</button><button type="button" class="link" id="forgot">نسيت كلمة المرور؟</button>');
+ $('forgot').onclick=recoveryForm;$('newacc').onclick=setupForm;
+ $('gform').onsubmit=async e=>{e.preventDefault();if(Date.now()<lockUntil)return gmsg('محاولات كثيرة. انتظر '+Math.ceil((lockUntil-Date.now())/1000)+' ثانية');
+  const u=$('gu').value.trim().toLowerCase(),a=getAccts().find(x=>x.user===u);const ok=a&&await hashPw($('gp').value,a.salt)===a.hash;if(ok){fails=0;enter(u);return}
   fails++;if(fails>=5){lockUntil=Date.now()+30000;fails=0}gmsg('اسم المستخدم أو كلمة المرور غير صحيحة')}}
-function recoveryForm(){gateBox('<p class="hint">أدخل رمز الاسترجاع الذي ظهر عند إنشاء الحساب، ثم كلمة مرور جديدة.</p><label>رمز الاسترجاع<input id="gr" dir="ltr" required></label><label>كلمة المرور الجديدة<input id="gp" type="password" autocomplete="new-password" required minlength="6"></label><button>تغيير كلمة المرور</button><button type="button" class="link" id="back">رجوع</button>');
+function recoveryForm(){gateBox('<p class="hint">أدخل اسم المستخدم ورمز الاسترجاع الذي ظهر عند إنشاء الحساب، ثم كلمة مرور جديدة.</p><label>اسم المستخدم<input id="gu" autocomplete="username" required></label><label>رمز الاسترجاع<input id="gr" dir="ltr" required></label><label>كلمة المرور الجديدة<input id="gp" type="password" autocomplete="new-password" required minlength="6"></label><button>تغيير كلمة المرور</button><button type="button" class="link" id="back">رجوع</button>');
  $('back').onclick=loginForm;
- $('gform').onsubmit=async e=>{e.preventDefault();const a=readAuth(),p=$('gp').value;if(p.length<6)return gmsg('كلمة المرور أقل من 6 أحرف');if(await hashPw($('gr').value.toUpperCase().replace(/[^A-Z0-9]/g,''),a.rsalt)!==a.rhash)return gmsg('رمز الاسترجاع غير صحيح');
-  const salt=b64(rnd(16));localStorage.setItem(AUTH,JSON.stringify({...a,salt,hash:await hashPw(p,salt)}));loginForm();gmsg('تم تغيير كلمة المرور. ادخل بها الآن.')}}
-function gate(){document.querySelector('main').hidden=true;$('logout').hidden=true;$('logout').onclick=()=>{sessionStorage.removeItem('jalsa-ok');location.reload()};const a=readAuth();if(a&&sessionStorage.getItem('jalsa-ok')==='1'){enter();return}a?loginForm():setupForm()}
-async function changePw(){const a=readAuth(),o=$('pwOld').value,n=$('pwNew').value;if(await hashPw(o,a.salt)!==a.hash){say('كلمة المرور الحالية غير صحيحة');return}if(n.length<6){say('كلمة المرور الجديدة أقل من 6 أحرف');return}const salt=b64(rnd(16));localStorage.setItem(AUTH,JSON.stringify({...a,salt,hash:await hashPw(n,salt)}));$('pwOld').value=$('pwNew').value='';say('تم تغيير كلمة المرور')}
+ $('gform').onsubmit=async e=>{e.preventDefault();const u=$('gu').value.trim().toLowerCase(),a=getAccts().find(x=>x.user===u),p=$('gp').value;if(p.length<6)return gmsg('كلمة المرور أقل من 6 أحرف');if(!a||await hashPw($('gr').value.toUpperCase().replace(/[^A-Z0-9]/g,''),a.rsalt)!==a.rhash)return gmsg('اسم المستخدم أو رمز الاسترجاع غير صحيح');
+  const salt=b64(rnd(16));updAcct(u,{salt,hash:await hashPw(p,salt)});loginForm();gmsg('تم تغيير كلمة المرور. ادخل بها الآن.')}}
+function gate(){document.querySelector('main').hidden=true;$('logout').hidden=true;$('logout').onclick=()=>{sessionStorage.removeItem('jalsa-ok');location.reload()};const a=getAccts().length;if(a&&sessionStorage.getItem('jalsa-ok')==='1'){enter();return}a?loginForm():setupForm()}
+async function changePw(){const a=readAuth(),o=$('pwOld').value,n=$('pwNew').value;if(await hashPw(o,a.salt)!==a.hash){say('كلمة المرور الحالية غير صحيحة');return}if(n.length<6){say('كلمة المرور الجديدة أقل من 6 أحرف');return}const salt=b64(rnd(16));updAcct(a.user,{salt,hash:await hashPw(n,salt)});$('pwOld').value=$('pwNew').value='';say('تم تغيير كلمة المرور')}
 
 /* ----- أرشيف الموكّلين ----- */
 let archiveClient='',arcPending=[];
