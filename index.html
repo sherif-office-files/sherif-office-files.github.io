@@ -169,9 +169,37 @@ async function arcSave(){const p=clients.find(x=>x.id===archiveClient);if(!p||!a
  if(recs.length)await runTx(['archive'],'readwrite',t=>{recs.forEach(r=>t.objectStore('archive').put(r))});
  await reload();archiveView();say('تم إيداع '+recs.length+' ملف'+(skipped?' · تم تجاهل '+skipped+' ملف مكرر (نفس الاسم والحجم)':''))}
 
+/* ----- استيراد البيانات من ملف JSON ----- */
+async function importData(file){
+ let data;try{data=JSON.parse(await file.text())}catch(e){say('الملف ليس JSON صالحًا.');return}
+ const inClients=Array.isArray(data.clients)?data.clients:[],inCases=Array.isArray(data.cases)?data.cases:[];
+ if(!inClients.length&&!inCases.length){say('لا توجد بيانات قضايا أو موكّلين في الملف.');return}
+ await reload();
+ const byName=new Map();clients.forEach(p=>byName.set(norm(p.name),p));
+ let addedClients=0,addedCases=0,skipped=0;
+ const put=(store,val)=>runTx([store],'readwrite',t=>t.objectStore(store).put(val));
+ for(const nc of inClients){const name=String(nc.name||'').trim(),key=norm(name);if(!key)continue;
+  if(byName.has(key))continue;
+  const p={id:uid(),name,phone:String(nc.phone||''),email:String(nc.email||'')};
+  await put('clients',p);byName.set(key,p);clients.push(p);addedClients++}
+ const dup=(list,ref,court)=>list.find(c=>norm(c.ref)===norm(ref)&&(!court||!c.court||norm(court)===norm(c.court)));
+ let maxNum=cases.reduce((m,x)=>Math.max(m,x.number||0),0);
+ for(const k of inCases){const ref=String(k.ref||'').trim();if(!ref){skipped++;continue}
+  const court=String(k.court||'').trim();
+  if(dup(cases,ref,court)){skipped++;continue}
+  const cname=String(k.client||'').trim();let person=byName.get(norm(cname));
+  if(!person&&cname){person={id:uid(),name:cname,phone:'',email:''};await put('clients',person);byName.set(norm(cname),person);clients.push(person);addedClients++}
+  if(!person){skipped++;continue}
+  const stamp=now(),status=statuses.includes(k.status)?k.status:statuses[0];
+  const values={ref,claim:String(k.claim||''),opponent:String(k.opponent||''),court,day:String(k.day||''),decision:String(k.decision||''),next:String(k.next||''),judgment:String(k.judgment||''),action:String(k.action||'')};
+  const rec={...values,eventType:String(k.eventType||'متابعة مكتبية'),checked:!!k.checked,id:uid(),clientId:person.id,status,stamp,files:[],history:[{...values,status,date:stamp,added:[]}],number:++maxNum};
+  await put('cases',rec);cases.push(rec);addedCases++}
+ await reload();settingsView();
+ say('تم الاستيراد: '+addedCases+' قضية و'+addedClients+' موكّل'+(skipped?' · تم تخطي '+skipped+' مكرر أو ناقص':''))}
+
 /* ----- الإعدادات: الحساب، التكرار، الروابط ----- */
 function settingsView(){view='settings';nav();const a=readAuth()||{};
- root.innerHTML='<section><h1>الحساب</h1><p>المستخدم: <strong>'+E(a.user||'')+'</strong></p><div class="fields"><label>كلمة المرور الحالية<input id="pwOld" type="password" autocomplete="current-password"></label><label>كلمة المرور الجديدة<input id="pwNew" type="password" autocomplete="new-password"></label></div><div class="actions">'+btn('chpw','تغيير كلمة المرور','','')+btn('logout','تسجيل الخروج')+(installEvt?btn('install','تثبيت التطبيق على الجهاز'):'')+'</div><p class="hint">كلمة المرور تحمي الدخول من الواجهة فقط؛ البيانات محفوظة داخل متصفح هذا الجهاز.</p></section><section><h1>فحص التكرار</h1><p class="hint">يبحث عن موكّلين مكررين (نفس الاسم) وقضايا مكررة (نفس الرقم والمحكمة) وملفات مكررة (نفس الاسم والحجم).</p>'+btn('dedupe','فحص التكرار','','')+'<div id="dedupeOut"></div></section><section><h1>فحص الروابط والبيانات</h1><p class="hint">يتأكد أن كل قضية مرتبطة بموكّل، وأن كل مرفق له محتوى محفوظ.</p>'+btn('linkcheck','فحص الآن','','')+'<div id="linkOut"></div></section>'}
+ root.innerHTML='<section><h1>الحساب</h1><p>المستخدم: <strong>'+E(a.user||'')+'</strong></p><div class="fields"><label>كلمة المرور الحالية<input id="pwOld" type="password" autocomplete="current-password"></label><label>كلمة المرور الجديدة<input id="pwNew" type="password" autocomplete="new-password"></label></div><div class="actions">'+btn('chpw','تغيير كلمة المرور','','')+btn('logout','تسجيل الخروج')+(installEvt?btn('install','تثبيت التطبيق على الجهاز'):'')+'</div><p class="hint">كلمة المرور تحمي الدخول من الواجهة فقط؛ البيانات محفوظة داخل متصفح هذا الجهاز.</p></section><section><h1>فحص التكرار</h1><p class="hint">يبحث عن موكّلين مكررين (نفس الاسم) وقضايا مكررة (نفس الرقم والمحكمة) وملفات مكررة (نفس الاسم والحجم).</p>'+btn('dedupe','فحص التكرار','','')+'<div id="dedupeOut"></div></section><section><h1>فحص الروابط والبيانات</h1><p class="hint">يتأكد أن كل قضية مرتبطة بموكّل، وأن كل مرفق له محتوى محفوظ.</p>'+btn('linkcheck','فحص الآن','','')+'<div id="linkOut"></div></section><section><h1>استيراد البيانات</h1><p class="hint">يقرأ ملف JSON من الجهاز ويضيف القضايا والموكّلين المسجلين فيه. القضايا المكررة (نفس الرقم والمحكمة) والموكّلون المكررون (نفس الاسم) لا يتكررون.</p>'+btn('import','اختيار ملف الاستيراد (JSON)','','')+'<input id="importFile" type="file" accept=".json,application/json" style="position:absolute;width:1px;height:1px;opacity:0"></section>'}
 function dupGroups(){const norm2=s=>norm(s).replace(/\s+/g,' ').toLowerCase();
  const byName={};clients.forEach(c=>{const k=norm2(c.name);if(k)(byName[k]=byName[k]||[]).push(c)});
  const cl=Object.values(byName).filter(g=>g.length>1).map(g=>g.sort((a,b)=>cases.filter(x=>x.clientId===b.id).length-cases.filter(x=>x.clientId===a.id).length||(!!b.phone-!!a.phone)));
@@ -219,7 +247,8 @@ async function extraAct(a,id){switch(a){
  case 'mergecases':if(!confirm('دمج هذه القضايا في قضية واحدة مع الاحتفاظ بكل المستندات والسجل؟'))return true;await mergeCases(id.split(','));await reload();settingsView();dedupeScan();say('تم دمج القضايا');return true;
  case 'dedupefiles':if(!confirm('حذف الملفات المكررة والإبقاء على نسخة واحدة من كل ملف؟'))return true;await dedupeFiles();await reload();settingsView();dedupeScan();say('تم حذف الملفات المكررة');return true;
  case 'linkcheck':await linkCheck();return true;
- case 'linkfix':await linkFix();await reload();settingsView();await linkCheck();say('تم الإصلاح');return true}
+ case 'linkfix':await linkFix();await reload();settingsView();await linkCheck();say('تم الإصلاح');return true;
+ case 'import':{const inp=$('importFile');inp.value='';inp.onchange=async()=>{const f=inp.files[0];if(f)await importData(f)};inp.click();return true}}
  return false}
 
 gate();
