@@ -14,7 +14,9 @@ const fields={ref:'رقم القضية / الاستئناف',claim:'رقم ال�
 const names=['cases','clients','files'];
 function runTx(stores,mode,fn){return new Promise((resolve,reject)=>{const tx=db.transaction(stores,mode);let result;tx.oncomplete=()=>resolve(result?.result);tx.onerror=tx.onabort=()=>reject(tx.error||Error('تعذّر حفظ البيانات'));try{result=fn(tx)}catch(e){tx.abort();reject(e)}})}
 const readAll=n=>runTx([n],'readonly',t=>t.objectStore(n).getAll());
-async function reload(){[cases,clients,archive]=await Promise.all([readAll('cases'),readAll('clients'),readAll('archive')])}
+const arKey=v=>String(v||'').normalize('NFKC').replace(/[\u064B-\u0652\u0640]/g,'').replace(/[أإآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').trim();
+const arCmp=(x,y)=>arKey(x).localeCompare(arKey(y),'ar');
+async function reload(){[cases,clients,archive]=await Promise.all([readAll('cases'),readAll('clients'),readAll('archive')]);clients.sort((p,q)=>arCmp(p.name,q.name))}
 function clientOf(c){return clients.find(p=>p.id===c.clientId)||{}}
 const hasClient=(c,id)=>c.clientId===id||(c.coClientIds||[]).includes(id);
 const clientsOf=c=>[c.clientId,...(c.coClientIds||[])].map(i=>clients.find(p=>p.id===i)).filter(Boolean);
@@ -281,14 +283,14 @@ async function changePw(){const o=$('pwOld').value,n=$('pwNew').value;if(n.lengt
 /* ----- حالة المزامنة والإدارة ----- */
 function refreshView(){if(busy||view==='edit'||arcPending.length||(view==='archive'&&Date.now()<arcHold))return;const ae=document.activeElement;if(ae&&/INPUT|TEXTAREA|SELECT/.test(ae.tagName)&&root.contains(ae))return;
  if(view==='cases'){if($('search')&&$('search').value)return;(root.querySelector('[data-act=cases]')&&findC(active))?showCase(active):dashboard()}
- else if(view==='people'){if(!root.querySelector('[data-act=people]'))people()}else if(view==='archive')archiveView();else if(view==='sessions'&&root.dataset.all==='yes')sessions()}
+ else if(view==='people'){if(!root.querySelector('[data-act=people]'))people()}else if(view==='archive'&&!arcPending.length)archiveView();else if(view==='sessions'&&root.dataset.all==='yes')sessions()}
 function cloudBar(){let b=$('cloudbar');if(!b){b=document.createElement('div');b.id='cloudbar';$('msg').after(b);b.onclick=ev=>{if(ev.target.closest('button'))act('settings','')}}
  if(!cloudMode){b.innerHTML='';return}const s=syncState(),n=Object.keys(s.dirty).length+Object.keys(s.missing).length;
  b.innerHTML='<small>'+(lastErr?'⚠ '+E(lastErr):'☁ متزامن'+(s.last?' · '+new Date(s.last).toLocaleTimeString('ar-AE',{hour:'2-digit',minute:'2-digit'}):''))+(n?' · '+n+' قيد المزامنة':'')+'</small>'+(isAdmin()&&SYNC_META.pending?' <button type="button" class="alt">طلبات موافقة جديدة: '+SYNC_META.pending+'</button>':'')}
 async function runSync(){if(!cloudMode||document.hidden)return;const r=await syncCycle({db,getToken:cloudToken});
  if(r.error){if(r.error.code==='AUTH')sessionStorage.removeItem('jalsa-tok');lastErr=netErr(r.error)?'غير متصل. ستُرسل التغييرات عند عودة الاتصال':(r.error.code==='AUTH'?'':'تعذّرت المزامنة');cloudBar();return}
  if(r.offline){cloudBar();return}lastErr='';
- if(SYNC_META.role&&SYNC_META.role!==curRole()){sessionStorage.setItem('jalsa-role',SYNC_META.role);const a=getAccts().find(x=>x.user===curUser());if(a)cacheAcct({...a,role:SYNC_META.role,email:SYNC_META.email});if(view==='settings')settingsView()}
+ if(SYNC_META.role&&SYNC_META.role!==curRole()){sessionStorage.setItem('jalsa-role',SYNC_META.role);const a=getAccts().find(x=>x.user===curUser());if(a)cacheAcct({...a,role:SYNC_META.role,email:SYNC_META.email});if(view==='settings')settingsView();else if(view==='archive'&&!arcPending.length)archiveView()}
  if(r.changed){await reload();refreshView()}cloudBar();if(view==='settings'&&r.changed)loadCloudBox()}
 function startSync(){if(!cloudMode||syncTimer)return;let t=null;schedSync=()=>{clearTimeout(t);t=setTimeout(runSync,1200)};syncTimer=setInterval(runSync,8000);addEventListener('online',runSync);document.addEventListener('visibilitychange',()=>{if(!document.hidden)runSync()});cloudBar();runSync()}
 function cloudSection(){return cloudMode?'<section><h1>السحابة والمزامنة</h1><div id="cloudBox"><p class="hint">جارٍ التحميل…</p></div></section>':''}
@@ -311,12 +313,12 @@ async function cloudAct(a,id){switch(a){
 /* ----- أرشيف الموكّلين ----- */
 let archiveClient='',arcPending=[],arcHold=0,arcCases=[];
 function archiveView(cid){if(typeof cid==='string')archiveClient=cid;view='archive';try{sessionStorage.setItem('jalsa-lastview',JSON.stringify({v:'archive',c:archiveClient}))}catch{}nav();arcPending=[];const p=clients.find(x=>x.id===archiveClient);
- let h='<section><h1>أرشيف ملفات الموكّلين</h1><label>اختر الموكّل<select id="arcClient"><option value="">— اختر الموكّل —</option>'+clients.slice().sort((a,b)=>String(a.name).localeCompare(String(b.name),'ar')).map(c=>'<option value="'+E(c.id)+'"'+(p&&p.id===c.id?' selected':'')+'>'+E(c.name)+'</option>').join('')+'</select></label></section>';
+ let h='<section><h1>أرشيف ملفات الموكّلين</h1><label>اختر الموكّل<select id="arcClient"><option value="">— اختر الموكّل —</option>'+clients.slice().sort((a,b)=>arCmp(a.name,b.name)).map(c=>'<option value="'+E(c.id)+'"'+(p&&p.id===c.id?' selected':'')+'>'+E(c.name)+'</option>').join('')+'</select></label></section>';
  if(p){const mine=archive.filter(a=>a.clientId===p.id).sort((a,b)=>b.added.localeCompare(a.added)),cs=cases.filter(c=>hasClient(c,p.id)).sort((a,b)=>b.number-a.number);arcCases=cs;
   h+='<section><h2>إيداع ملفات في أرشيف '+E(p.name)+'</h2><div class="drop"><label>اختيار الملفات (أي نوع: PDF، Word، صور...)<strong class="pick">اختيار ملفات من الجهاز</strong><input id="arcUpload" multiple type="file" style="position:absolute;width:1px;height:1px;opacity:0"></label><div id="arcNew"></div></div></section>';
   const arcRow=a=>'<div class="record"><strong>'+E(a.name)+'</strong> · '+fmtSize(a.size)+' · '+E(a.added.slice(0,10))+(a.note?'<br><small>'+E(a.note)+'</small>':'')+'<br>'+btn('arcdl','تنزيل',a.id)+(isAdmin()?btn('arcren','تغيير الاسم',a.id)+btn('arcmove','نقل إلى قضية',a.id)+btn('arcdel','حذف',a.id):'')+'</div>';
   const inCase=id=>cs.some(c=>c.id===id),grouped=cs.filter(c=>mine.some(a=>a.caseId===c.id)),general=mine.filter(a=>!inCase(a.caseId));
-  h+='<section><h2>الملفات المودعة ('+mine.length+')</h2>'+(mine.length?(grouped.map(c=>'<h3>قضية '+c.number+' · '+E(c.ref)+'</h3>'+mine.filter(a=>a.caseId===c.id).map(arcRow).join('')).join('')+(general.length?'<h3>ملفات عامة (غير مرتبطة بقضية)</h3>'+general.map(arcRow).join(''):'')):'<p class="hint">لا توجد ملفات مودعة بعد.</p>')+'</section>';
+  h+='<section><h2>الملفات المودعة ('+mine.length+')</h2>'+(isAdmin()?'':'<p class="hint">الحذف والنقل وتغيير الاسم للحساب الرئيسي فقط. أنت مسجل بحساب إضافة فقط.</p>')+(mine.length?(grouped.map(c=>'<h3>قضية '+c.number+' · '+E(c.ref)+'</h3>'+mine.filter(a=>a.caseId===c.id).map(arcRow).join('')).join('')+(general.length?'<h3>ملفات عامة (غير مرتبطة بقضية)</h3>'+general.map(arcRow).join(''):'')):'<p class="hint">لا توجد ملفات مودعة بعد.</p>')+'</section>';
   h+='<section><h2>مستندات قضايا الموكّل</h2>'+(cs.map(c=>'<div class="record">'+btn('open','قضية '+c.number+' · '+c.ref,c.id,'link')+((c.files||[]).map(f=>'<br>'+btn('cfdl',(f.kind?f.kind+' · ':'')+f.name,c.id+'|'+f.id,'link')+' · '+fmtSize(f.size)).join('')||'<br><small>لا توجد مرفقات</small>')+'</div>').join('')||'<p class="hint">لا توجد قضايا لهذا الموكّل.</p>')+'</section>'}
  root.innerHTML=h;$('arcClient').onchange=e=>archiveView(e.target.value);
  if($('arcUpload')){$('arcUpload').onclick=()=>{arcHold=Date.now()+180000};$('arcUpload').oncancel=()=>{arcHold=0}}
