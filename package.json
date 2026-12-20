@@ -1,0 +1,6 @@
+{
+  "name": "office-case-management-tests",
+  "private": true,
+  "scripts": { "test": "node --test *.test.cjs" },
+  "devDependencies": { "playwright": "1.66.1" }
+}

@@ -1,0 +1,219 @@
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const http = require('node:http');
+const path = require('node:path');
+const { chromium } = require('playwright');
+
+let server, browser, origin;
+before(async () => {
+  server = http.createServer(async (req, res) => {
+    const name = new URL(req.url, 'http://localhost').pathname;
+    const mime = { '/': 'text/html; charset=utf-8', '/manifest.webmanifest': 'application/manifest+json', '/icon-180.png': 'image/png', '/icon-192.png': 'image/png', '/icon-512.png': 'image/png' }[name];
+    if (!mime) return res.writeHead(404).end();
+    res.writeHead(200, { 'Content-Type': mime }).end(await fs.readFile(path.join(__dirname, name === '/' ? 'index.html' : path.basename(name))));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  origin = 'http://127.0.0.1:' + server.address().port;
+  browser = await chromium.launch();
+});
+after(async () => { await browser?.close(); if (server) await new Promise(r => server.close(r)); });
+
+const today = '2026-12-20', tomorrow = '2026-12-21', yesterday = '2026-12-19';
+const caseFields = {
+  f_ref: '98765/2026', f_claim: '11111/2025', f_client: 'موكل تجربة أول', f_opponent: 'خصم تجربة أول',
+  phone: '+971 50 000 0001', email: 'demo@example.test', f_court: 'محكمة دبي التجريبية',
+  f_day: tomorrow, f_decision: 'قرار للاختبار فقط', f_action: 'إجراء للاختبار فقط', f_judgment: yesterday,
+};
+const picks = { f_emirate: 'الشارقة', f_stage: 'استئناف', f_type: 'تجاري', status: 'في انتظار الحكم', eventType: 'نطق بالحكم' };
+const textFile = (name, text) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(text) });
+const onClick = (page, name, scope = '') => page.locator(`${scope} button[data-act="${name}"]`.trim()).first().click();
+const textOf = (p, s) => p.locator(s).innerText();
+const has = async (p, s, value) => assert.ok((await textOf(p, s)).includes(value), `${s} should display ${value}`);
+const waitFor = (p, s) => p.locator(s).first().waitFor();
+async function using(t) {
+  const ctx = await browser.newContext({ viewport: { width: 430, height: 932 }, timezoneId: 'America/Los_Angeles', serviceWorkers: 'block' });
+  t.after(() => ctx.close());
+  await ctx.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+  await ctx.addInitScript(() => {
+    sessionStorage.setItem('jalsa-ok', '1');
+    sessionStorage.setItem('jalsa-user', 'demo-only');
+  });
+  const page = await ctx.newPage();
+  const errors = []; page.on('pageerror', error => errors.push(error.message));
+  t.after(() => assert.deepEqual(errors, []));
+  await page.clock.setFixedTime(new Date(`${today}T10:00:00Z`));
+  await page.goto(origin); await waitFor(page, '#app h1');
+  return page;
+}
+async function fillCase(p, overrides = {}, extra = true) {
+  await onClick(p, 'cases', '#nav'); await onClick(p, 'new', '#app');
+  for (const [id, value] of Object.entries({ ...caseFields, ...overrides })) await p.locator('#'+id).fill(value);
+  for (const [id, value] of Object.entries(picks)) await p.locator('#'+id).selectOption(value);
+  await p.locator('#checked').check();
+  if (extra) {
+    await p.locator('.cox').first().fill('موكل تجربة ثان');
+    await p.locator('.oppx').first().fill('خصم تجربة ثان');
+  }
+}
+async function upload(p, s, name, text) { await p.locator(s).setInputFiles(textFile(name, text)); }
+async function commit(p) { await p.locator('#commit').click(); await waitFor(p, '#app button[data-act="edit"]'); }
+async function dl(p, action, scope = '#app') {
+  const [download] = await Promise.all([p.waitForEvent('download'), onClick(p, action, scope)]);
+  return await fs.readFile(await download.path(), 'utf8');
+}
+async function shot(p, name) {
+  if (process.env.DEMO_SCREENSHOTS) await p.screenshot({ path: path.join(process.env.DEMO_SCREENSHOTS, name+'.png'), fullPage: true });
+}
+
+test('case form round trips all case and party fields, including the next appointment type and judgment review', async t => {
+  const p = await using(t); await fillCase(p, {f_next: tomorrow}); await commit(p);
+  for (const k of ['f_ref','f_claim','f_client','f_opponent','f_court','f_day','f_decision','f_action','f_judgment']) await has(p, '#app', caseFields[k]);
+  for (const k of ['f_emirate','f_stage','f_type','status']) await has(p, '#app', picks[k]);
+  await has(p, '#app','موكل تجربة ثان'); await has(p, '#app','خصم تجربة ثان');
+  await shot(p,'case-details');
+  await t.test('saved appointment type appears on the case page', async () => await has(p,'#app .fields', 'نطق بالحكم'));
+  await t.test('saved judgment review is visible on the case page', async () => await has(p,'#app .fields', 'تمت متابعة الحكم'));
+  await onClick(p, 'edit', '#app');
+  assert.equal(await p.locator('#eventType').inputValue(), 'نطق بالحكم');
+  assert.equal(await p.locator('#checked').isChecked(), true);
+});
+
+test('hearing-only case reaches all case and client lists, alerts, schedule and calendar', async t => {
+  const p = await using(t); await fillCase(p); await commit(p);
+  await onClick(p,'cases','#nav');
+  await shot(p,'case-list');
+  await t.test('the case list previews the same derived appointment', async () => await has(p,'#list', tomorrow+' · جلسة'));
+  const find = p.locator('#search'); await find.fill(caseFields.f_claim); await has(p,'#list',caseFields.f_ref);
+  await onClick(p,'people','#nav');
+  await p.locator('#list button[data-act="person"]').filter({hasText:caseFields.f_client}).click();
+  for (const key of ['f_ref','f_client','phone','email']) await has(p,'#app',caseFields[key]);
+  await t.test('client case list previews the same derived appointment', async () => await has(p,'#app .record', tomorrow+' · جلسة'));
+  await onClick(p,'psessions','#app');
+  await has(p, '#app section:nth-child(1)', 'جلسة غدًا'); await has(p, '#app section:nth-child(2)', tomorrow+' · جلسة');
+  assert.ok(!(await textOf(p,'#app')).includes('راجع الحكم'));
+  const ics = await dl(p,'cal');
+  assert.match(ics,/DTSTART;VALUE=DATE:20261221/); assert.match(ics,/SUMMARY:جلسة · 98765\/2026/);
+  await t.test('the exported meeting has the saved court as its location', () => assert.ok(ics.includes('LOCATION:'+caseFields.f_court)));
+});
+
+test('CSV case register carries saved judgment and appointment metadata', async t => {
+  const p = await using(t); await fillCase(p); await commit(p); await onClick(p,'cases','#nav');
+  const csv = await dl(p,'sheet');
+  await t.test('judgment date is exported', () => { assert.ok(csv.includes('تاريخ صدور الحكم فعليًا')); assert.ok(csv.includes(yesterday)); });
+  await t.test('appointment and judgment review fields are exported distinctly', () => { assert.ok(csv.includes('نوع موعد المتابعة')); assert.ok(csv.includes('نطق بالحكم')); assert.ok(csv.includes('تمت متابعة الحكم')); });
+});
+
+test('document text entry points and named archive fields reach the case, clients and a restorable backup', async t => {
+  const p = await using(t); await fillCase(p);
+  await p.locator('#role').selectOption('claimant');
+  const doc = 'رقم القضية: 98765/2026\nالمدعي: اسم من الورق\nالمدعى عليه: خصم من الورق\nتاريخ الجلسة: 2026-12-22';
+  await upload(p,'#upload','ملف-تجربة.txt',doc); await waitFor(p,'#reads details');
+  assert.equal(await p.locator('#f_day').inputValue(),tomorrow); assert.equal(await p.locator('#f_client').inputValue(),caseFields.f_client);
+  await commit(p); await has(p,'#app','ملف-تجربة.txt'); assert.equal(await dl(p,'download'),doc);
+  await p.locator('#app button[data-act="person"]').filter({hasText:caseFields.f_client}).click();
+  await onClick(p,'arcclient','#app'); await waitFor(p,'#arcClient'); await has(p,'#app','ملف-تجربة.txt');
+  await upload(p,'#arcUpload','أرشيف-تجربة.txt','محتوى محفوظ للاختبار');
+  await p.locator('[data-arcname="0"]').fill('اسم مخصص للتجربة');
+  await p.locator('#arcNote').fill('ملاحظة محفوظة للتجربة');
+  await p.locator('#arcCase').selectOption({index:1}); await onClick(p,'arcsave','#app');
+  await waitFor(p,'#app button[data-act="arcdl"]');
+  await has(p,'#app','اسم مخصص للتجربة.txt'); await has(p,'#app','ملاحظة محفوظة للتجربة');
+  assert.equal(await dl(p,'arcdl'),'محتوى محفوظ للاختبار');
+  await onClick(p,'cases','#nav'); await onClick(p,'open','#app'); await has(p,'#app','اسم مخصص للتجربة.txt');
+  await shot(p,'archive-note');
+  await t.test('archive note travels with the linked document to the case', async () => await has(p,'#app','ملاحظة محفوظة للتجربة'));
+  await onClick(p,'settings','#nav'); const raw = await dl(p,'backup'); const b = JSON.parse(raw);
+  assert.deepEqual(b.counts,{clients:2,cases:1,files:1,archive:1});
+  const rec = k => b.records.find(r => r.s === k);
+  const c = rec('cases').d;
+  assert.equal(c.day,tomorrow); assert.equal(c.judgment,yesterday); assert.equal(c.eventType,'نطق بالحكم'); assert.equal(c.checked,true);
+  assert.equal(rec('archive').d.note,'ملاحظة محفوظة للتجربة'); assert.equal(rec('archive').d.caseId,c.id);
+  assert.equal(Buffer.from(rec('files').b.b64,'base64').toString(),doc);
+  assert.equal(Buffer.from(rec('archive').b.b64,'base64').toString(),'محتوى محفوظ للاختبار');
+  const restored = await using(t); await onClick(restored,'settings','#nav');
+  restored.on('dialog', d => d.accept());
+  await restored.locator('#app button[data-act="import"]').evaluate(btn => btn.click());
+  await upload(restored,'#importFile','backup.json',raw);
+  await restored.locator('#msg').filter({hasText: /تم الاسترجاع/}).waitFor();
+  await onClick(restored,'cases','#nav'); await onClick(restored,'open','#app');
+  await has(restored,'#app','اسم مخصص للتجربة.txt'); assert.equal(await dl(restored,'arcdl'),'محتوى محفوظ للاختبار');
+});
+
+test('matching a new document to an existing case keeps all saved parties and manually typed contact/appointment details', async t => {
+  const p = await using(t); await fillCase(p,{f_court:'محكمة الشارقة التجريبية'}); await commit(p);
+  await onClick(p,'cases','#nav'); await onClick(p,'new','#app');
+  await p.locator('#phone').fill('+971 50 000 0002');
+  await p.locator('#eventType').selectOption('جلسة');
+  await p.locator('#f_next').fill(tomorrow);
+  await upload(p,'#upload','ملف-إضافي.txt',`رقم القضية: ${caseFields.f_ref}\nاسم الموكل: ${caseFields.f_client}\nالمحكمة: محكمة الشارقة التجريبية`);
+  await waitFor(p,'#reads details');
+  await commit(p);
+  assert.equal(await p.evaluate(()=>cases.length),1,'matching must not create a second case');
+  await t.test('existing secondary clients are not dropped', async () => await has(p,'#app', 'موكل تجربة ثان'));
+  await t.test('existing secondary opponents are not dropped', async () => await has(p,'#app', 'خصم تجربة ثان'));
+  await onClick(p,'edit','#app');
+  await t.test('manual phone survives matching', async () => assert.equal(await p.locator('#phone').inputValue(),'+971 50 000 0002'));
+  await t.test('manual event type survives matching', async () => assert.equal(await p.locator('#eventType').inputValue(),'جلسة'));
+  await t.test('manual follow-up date survives matching', async () => assert.equal(await p.locator('#f_next').inputValue(),tomorrow));
+});
+
+test('secondary client contact flows to their own case CSV and draft, never the primary contact', async t => {
+  const p = await using(t); await fillCase(p);
+  await upload(p,'#upload','attached.txt','fictional content'); await waitFor(p,'#reads details'); await commit(p);
+  await p.locator('#app button[data-act="person"]').filter({hasText:'موكل تجربة ثان'}).click();
+  const answers = ['+971 50 000 0003','secondary@example.test'];
+  const respond = d => d.accept(answers.shift()); p.on('dialog',respond);
+  await onClick(p,'contact','#app');
+  await p.locator('#app section > p').filter({hasText:'secondary@example.test'}).waitFor();
+  p.off('dialog',respond);
+  const csv = await dl(p,'personsheet');
+  await t.test('client CSV uses their own phone and email', () => { assert.ok(csv.includes('secondary@example.test')); assert.ok(csv.includes('+971 50 000 0003')); assert.ok(!csv.includes(caseFields.email)); });
+  await t.test('archive count includes case documents already in the archive view', async () => await has(p,'#app button[data-act="arcclient"]','(1)'));
+  await onClick(p,'psessions','#app'); await onClick(p,'caseletter','#app');
+  await shot(p,'client-draft');
+  await t.test('client-scoped draft prefills only the selected client', async () => assert.equal(await p.locator('#to').inputValue(),'secondary@example.test'));
+  if (await p.locator('#letterClient').count()) {
+    await p.locator('#letterClient').selectOption({label:caseFields.f_client});
+    assert.equal(await p.locator('#to').inputValue(),caseFields.email);
+  }
+});
+
+test('archive rename and moving between general and case folders retain metadata and bytes', async t => {
+  const p = await using(t); await fillCase(p); await commit(p);
+  await p.locator('#app button[data-act="person"]').filter({hasText:caseFields.f_client}).click();
+  await onClick(p,'arcclient','#app'); await waitFor(p,'#arcUpload');
+  await upload(p,'#arcUpload','loose.txt','demo archive bytes');
+  await p.locator('#arcNote').fill('وصف مستند تجريبي');
+  await onClick(p,'arcsave','#app'); await waitFor(p,'#app button[data-act="arcren"]');
+  await has(p,'#app','ملفات عامة');
+  const answers = ['renamed.txt','1']; const respond = d => d.accept(answers.shift()); p.on('dialog',respond);
+  await onClick(p,'arcren','#app'); await p.locator('#app .record').filter({hasText:'renamed.txt'}).waitFor();
+  await onClick(p,'arcmove','#app'); await p.locator('#app h3').filter({hasText:caseFields.f_ref}).waitFor();
+  p.off('dialog',respond); await has(p,'#app','وصف مستند تجريبي');
+  await onClick(p,'cases','#nav'); await onClick(p,'open','#app');
+  await has(p,'#app','renamed.txt'); assert.equal(await dl(p,'arcdl'),'demo archive bytes');
+});
+
+test('settings shows the synthetic account identity and updates its email against a fake server only', async t => {
+  const p = await using(t); const ctx = p.context(); let email = 'before@example.test';
+  await ctx.addInitScript(() => {
+    sessionStorage.setItem('jalsa-role','main'); sessionStorage.setItem('jalsa-tok','demo-token');
+  });
+  await ctx.route('**/rest/v1/rpc/*', async route => {
+    const action = new URL(route.request().url()).pathname.split('/').at(-1);
+    let data;
+    if(action==='office_status') data = {claimed:true};
+    else if(action==='office_admin_list') data = {pending:[],accounts:[{username:'demo-only',role:'main',email,devices:[]}],usage:0};
+    else if(action==='office_set_email') { email=route.request().postDataJSON().p_email; data={state:'ok'}; }
+    else return route.abort();
+    await route.fulfill({json:data});
+  });
+  await p.reload(); await waitFor(p,'#app h1');
+  await onClick(p,'settings','#nav'); await p.locator('#cloudBox').filter({hasText:'before@example.test'}).waitFor();
+  p.once('dialog',d => d.accept('updated@example.test'));
+  await onClick(p,'setemail','#app'); await p.locator('#cloudBox').filter({hasText:'updated@example.test'}).waitFor();
+  assert.equal(email,'updated@example.test');
+  assert.equal(await p.locator('#pwOld').getAttribute('type'),'password');
+  assert.equal(await p.locator('#pwNew').getAttribute('type'),'password');
+});
