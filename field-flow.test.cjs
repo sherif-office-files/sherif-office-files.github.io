@@ -217,3 +217,55 @@ test('settings shows the synthetic account identity and updates its email agains
   assert.equal(await p.locator('#pwOld').getAttribute('type'),'password');
   assert.equal(await p.locator('#pwNew').getAttribute('type'),'password');
 });
+
+test('a stale follow-up does not mask a genuinely upcoming hearing', async t => {
+  const p = await using(t); await fillCase(p,{f_next:yesterday}); await commit(p);
+  await onClick(p,'sessions','#nav');
+  await p.locator('#app h2').filter({hasText:'الجلسات القادمة'}).waitFor();
+  await shot(p,'upcoming-and-overdue');
+  await t.test('the explicit overdue follow-up remains in the overdue section',async()=>await has(p,'#app section:nth-child(3)',yesterday));
+  await t.test('the actual hearing still appears as the one upcoming hearing',async()=>await has(p,'#app section:nth-child(2)',tomorrow));
+  await t.test('each calendar button exports the date on its own row',async()=>{
+    assert.match(await dl(p,'cal','#app section:nth-child(2)'),/DTSTART;VALUE=DATE:20261221/);
+    assert.match(await dl(p,'cal','#app section:nth-child(3)'),/DTSTART;VALUE=DATE:20261219/);
+  });
+});
+
+test('backup merge does not overwrite a case edited since the backup', async t => {
+  const p = await using(t); await fillCase(p); await commit(p);
+  await onClick(p,'settings','#nav'); const backup = await dl(p,'backup');
+  await onClick(p,'cases','#nav'); await onClick(p,'open','#app'); await onClick(p,'edit','#app');
+  const latest = 'قرار أحدث بعد النسخة'; await p.locator('#f_decision').fill(latest); await commit(p);
+  await onClick(p,'settings','#nav');
+  const answers = [false,true]; const respond = d => answers.shift()?d.accept():d.dismiss(); p.on('dialog',respond);
+  await p.locator('#app button[data-act="import"]').evaluate(btn => btn.click());
+  await upload(p,'#importFile','backup.json',backup);
+  await p.locator('#msg').filter({hasText:/تم الاسترجاع/}).waitFor(); p.off('dialog',respond);
+  await onClick(p,'cases','#nav'); await onClick(p,'open','#app');
+  await has(p,'#app .fields',latest);
+});
+
+
+test('client merge pauses for distinct contacts and retains only the choices explicitly picked', async t => {
+  const p = await using(t); await fillCase(p); await commit(p);
+  await p.locator('#app button[data-act="person"]').filter({hasText:'موكل تجربة ثان'}).click();
+  const answers = ['+971 50 000 0003','secondary@example.test']; const respond = d => d.accept(answers.shift()); p.on('dialog',respond);
+  await onClick(p,'contact','#app'); await p.locator('#app section > p').filter({hasText:'secondary@example.test'}).waitFor(); p.off('dialog',respond);
+  await onClick(p,'people','#nav'); await onClick(p,'mergemode','#app');
+  await p.locator('.msel').first().check(); await p.locator('.msel').last().check();
+  await onClick(p,'mergepick','#app');
+  await t.test('different phone/email values require a separate explicit choice', async () => {
+    assert.equal(await p.locator('#mergePhone').count(),1); assert.equal(await p.locator('#mergeEmail').count(),1);
+    assert.equal(await p.locator('#mergePhone').inputValue(),''); assert.equal(await p.locator('#mergeEmail').inputValue(),'');
+    await onClick(p,'domerge','#app'); await p.locator('#msg').filter({hasText:/اختر/}).waitFor();
+    assert.equal(await p.evaluate(()=>clients.length),2);
+  });
+  if (!(await p.locator('#mergePhone').count())) return;
+  await p.locator('#mergePhone').selectOption('+971 50 000 0003');
+  await p.locator('#mergeEmail').selectOption('demo@example.test');
+  await shot(p,'merge-choices');
+  p.once('dialog',d=>d.accept()); await onClick(p,'domerge','#app');
+  await p.locator('#msg').filter({hasText:/تم الدمج/}).waitFor();
+  await has(p,'#app section > p','+971 50 000 0003'); await has(p,'#app section > p','demo@example.test');
+  assert.equal(await p.evaluate(()=>clients.length),1);
+});
