@@ -1,6 +1,11 @@
 {
   "name": "office-case-management-tests",
   "private": true,
-  "scripts": { "test": "node --test *.test.cjs" },
-  "devDependencies": { "playwright": "1.66.1" }
+  "scripts": {
+    "test": "node --test *.test.cjs"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.3",
+    "playwright": "1.66.1"
+  }
 }
