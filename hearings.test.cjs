@@ -2,9 +2,10 @@
 const fs=require('node:fs'),vm=require('node:vm'),test=require('node:test'),assert=require('node:assert/strict');
 const html=fs.readFileSync(require('node:path').join(__dirname,'index.html'),'utf8');
 const source=(a,b)=>{const start=html.indexOf(a),end=html.indexOf(b,start);assert(start>=0&&end>start,a);return html.slice(start,end)};
-const app=vm.createContext({norm:s=>String(s??''),root:{dataset:{},innerHTML:''},nav:()=>{},E:String,btn:(_,label)=>label,clientsOf:()=>[],sessionStorage:{removeItem:()=>{}},localStorage:{getItem:()=>null}});
+const app=vm.createContext({fields:{type:'نوع القضية'},norm:s=>String(s??''),root:{dataset:{},innerHTML:''},nav:()=>{},E:String,btn:(_,label)=>label,clientsOf:()=>[],sessionStorage:{removeItem:()=>{}},localStorage:{getItem:()=>null}});
 vm.runInContext([
  source('function iso(', 'async function docx('),
+ source('const APP_VERSION=', 'function nav('),
  source('const officeToday=', 'function decisionEN('),
  `const DemoDate=Date;Date=class extends DemoDate{constructor(...a){super(...(a.length?a:['2026-12-20T10:01:00Z']))}}`
 ].join('\n'),app);

@@ -92,8 +92,10 @@ test('hearing-only case reaches all case and client lists, alerts, schedule and 
   await onClick(p,'psessions','#app');
   await has(p, '#app section:nth-child(1)', 'جلسة غدًا'); await has(p, '#app section:nth-child(2)', tomorrow+' · جلسة');
   assert.ok(!(await textOf(p,'#app')).includes('راجع الحكم'));
-  const ics = await dl(p,'cal');
-  assert.match(ics,/DTSTART;VALUE=DATE:20261221/); assert.match(ics,/SUMMARY:جلسة · 98765\/2026/);
+  const rawICS = await dl(p,'cal');
+  for (const line of rawICS.split('\r\n')) assert.ok(Buffer.byteLength(line)<=75);
+  const ics = rawICS.replace(/\r\n /g,'');
+  assert.match(ics,/DTSTART;VALUE=DATE:20261221/); assert.match(ics,/SUMMARY:جلسة · القضية 98765\/2026 · نوع القضية: تجاري · المحكمة: محكمة دبي التجريبية/); assert.match(ics,/DESCRIPTION:تذكير · القضية 98765\/2026 · نوع القضية: تجاري · المحكمة: محكمة دبي التجريبية/);
   await t.test('the exported meeting has the saved court as its location', () => assert.ok(ics.includes('LOCATION:'+caseFields.f_court)));
 });
 
@@ -268,4 +270,48 @@ test('client merge pauses for distinct contacts and retains only the choices exp
   await p.locator('#msg').filter({hasText:/تم الدمج/}).waitFor();
   await has(p,'#app section > p','+971 50 000 0003'); await has(p,'#app section > p','demo@example.test');
   assert.equal(await p.evaluate(()=>clients.length),1);
+});
+
+test('the same case number, type and court appear together in every case view, including without saved metadata', async t => {
+  const p = await using(t);
+  await p.evaluate(async () => {
+    await runTx(['clients','cases','archive'],'readwrite',t=>{
+      t.objectStore('clients').put({id:'demo-client',name:'موكّل تجريبي'});
+      const base={clientId:'demo-client',files:[],history:[],status:'في انتظار الحكم',stamp:'2026-12-18T10:00Z'};
+      for (const c of [
+        {...base,id:'demo-complete',number:1,ref:'04/32123/2026',type:'تنفيذ',court:'مركز فض المنازعات الإيجارية في دبي',judgment:'2026-12-16'},
+        {...base,id:'demo-other',number:2,ref:'76543/2026',type:'مدني',court:'محكمة دبي الابتدائية',next:'2026-12-21',eventType:'نطق بالحكم'},
+        {...base,id:'demo-with-blank',number:3,ref:'45678/2026',type:'  ',court:'',day:'2026-12-20'},
+      ]) t.objectStore('cases').put(c);
+      t.objectStore('archive').put({id:'a-demo',caseId:'demo-complete',clientId:'demo-client',name:'تجربة.txt',origName:'تجربة.txt',size:4,added:'2026-12-19',blob:new Blob(['demo'])});
+    });
+  });
+  const ref='04/32123/2026', court='مركز فض المنازعات الإيجارية في دبي';
+  async function identity(scope, number=ref, type='تنفيذ', courtName=court) {
+    const block = p.locator(scope).filter({hasText:number}).first();
+    await block.waitFor();
+    assert.match(await block.innerText(),new RegExp(`نوع القضية:\\s*${type}`));
+    assert.match(await block.innerText(),new RegExp(`المحكمة:\\s*${courtName}`));
+  }
+  await onClick(p,'sessions','#nav');
+  const alerts='#app section:first-child';
+  await identity(`${alerts} .case-identity`);
+  await identity(`${alerts} .case-identity`,'76543/2026','مدني','محكمة دبي الابتدائية');
+  await identity(`${alerts} .case-identity`,'45678/2026','غير مسجل','غير مسجل');
+  await identity('#app section:nth-child(2) .case-identity','76543/2026','مدني','محكمة دبي الابتدائية');
+  assert.equal(await p.locator(`${alerts} .case-ref`).filter({hasText:ref}).innerText(),ref);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),430);
+  if(process.env.DEMO_SCREENSHOTS) await p.locator(alerts).screenshot({path:path.join(process.env.DEMO_SCREENSHOTS,'alerts-case-context-mobile.png')});
+  await p.locator(`${alerts} [data-act=open]`).filter({hasText:ref}).click();
+  await has(p,'#app h1',ref); await has(p,'#app .case-meta',court);
+  await onClick(p,'edit','#app'); await has(p,'#app h1',ref); await has(p,'#app .case-meta',court);
+  p.once('dialog',d=>d.accept()); await onClick(p,'cases','#nav');
+  await p.locator('#search').fill(ref); await identity('#list .case-identity');
+  await onClick(p,'people','#nav'); await onClick(p,'person'); await identity('#app .case-identity');
+  await onClick(p,'arcclient'); await has(p,'#app h3',ref); await has(p,'#app .case-meta',court);
+  await upload(p,'#arcUpload','وثيقة-تجريبية.txt','demo');
+  assert.match(await p.locator('#arcCase option').filter({hasText:ref}).textContent(), /04\/32123\/2026 · نوع القضية: تنفيذ · المحكمة: مركز فض المنازعات الإيجارية في دبي/);
+  await onClick(p,'sessions','#nav');
+  await p.locator(`${alerts} .record`).filter({hasText:ref}).locator('[data-act=caseletter]').click();
+  await identity('#app .case-identity');
 });
