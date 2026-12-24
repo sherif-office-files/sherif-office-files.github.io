@@ -343,3 +343,35 @@ test('criminal types display as جزائي without changing legacy records; expl
   assert.equal(await p.locator('#f_client').inputValue(), 'شخص تجريبي');
   assert.equal(await p.locator('#f_opponent').inputValue(), 'طرف تجريبي');
 });
+
+test('login displays the full-resolution office logo on desktop and mobile', async t => {
+  for (const [size, width, height, logoWidth] of [['desktop', 1440, 800, 168], ['mobile', 390, 844, 144], ['short', 320, 480, 112]]) {
+    await t.test(size, async () => {
+      const ctx = await browser.newContext({ viewport: { width, height }, serviceWorkers: 'block' });
+      try {
+        await ctx.route('**/*', route => {
+          const url = new URL(route.request().url());
+          if (url.origin === origin) return route.continue();
+          if (url.pathname.endsWith('/rpc/office_status')) return route.fulfill({ json: { claimed: true } });
+          return route.abort();
+        });
+        const p = await ctx.newPage();
+        await p.goto(origin);
+        const logo = p.locator('#gate .gate-logo');
+        await logo.evaluate(img => img.decode());
+        const bounds = await logo.boundingBox();
+        assert.equal(await logo.getAttribute('src'), './icon-512.png');
+        assert.deepEqual(await logo.evaluate(img => [img.naturalWidth, img.naturalHeight]), [512, 512]);
+        assert.equal(bounds.width, logoWidth);
+        assert.equal(bounds.height, logoWidth);
+        assert.ok(bounds.y >= 0 && bounds.y + bounds.height < height, 'no clipping at the top');
+        assert.ok(await p.locator('#gu').isVisible());
+        assert.ok(await p.locator('#gp').isVisible());
+        await p.getByRole('button', {name: 'دخول', exact: true}).scrollIntoViewIfNeeded();
+        if (size !== 'short') await shot(p, 'login-' + size);
+      } finally {
+        await ctx.close();
+      }
+    });
+  }
+});
