@@ -4,6 +4,9 @@ const html=fs.readFileSync(require('node:path').join(__dirname,'index.html'),'ut
 const source=(a,b)=>{const start=html.indexOf(a),end=html.indexOf(b,start);assert(start>=0&&end>start,a);return html.slice(start,end)};
 const app=vm.createContext({fields:{type:'نوع القضية'},norm:s=>String(s??''),root:{dataset:{},innerHTML:''},nav:()=>{},E:String,btn:(_,label)=>label,clientsOf:()=>[],sessionStorage:{removeItem:()=>{}},localStorage:{getItem:()=>null}});
 vm.runInContext([
+ source('const CRIMINAL_TYPE_KEY=', 'const CASE_CLASS_VERSION='),
+ source('const arKey=', 'const arCmp='),
+ source('function chooseOption(', 'function storedCaseType('),
  source('function iso(', 'async function docx('),
  source('const APP_VERSION=', 'function nav('),
  source('const officeToday=', 'function decisionEN('),

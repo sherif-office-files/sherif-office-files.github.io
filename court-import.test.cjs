@@ -45,3 +45,17 @@ test('RDC execution reader still separates case data from review and roles',()=>
  const text=`مركز فض المنازعات الإيجارية\nاللائحة التنفيذية\nقطاع: إيجارات\nرقم التنفيذ: سكني/04/91077/2028\nالدعوى المرتبطة: 02/81177/2028\nتاريخ القيد: 18/02/2028\nأطراف التنفيذ\nطالب التنفيذ: شركة النخبة العقارية\nالمنفذ ضده: شركة المرسى التعليمية\nتفاصيل المأجور\nنوع الوحدة: شقة\nالطلبات\nنوع الطلب: إخلاء`;
  const h=run('rdcExecution(text,"enforced")',{text});assert.equal(h.values.ref,'سكني/04/91077/2028');assert.equal(h.values.client,'شركة المرسى التعليمية');assert.equal(h.values.opponent,'شركة النخبة العقارية');assert(!h.values.judgment);assert(h.claims.some(c=>c.label==='إخلاء'));
 });
+
+test('criminal classifications recognize older court wording and use جزائي',()=>{
+ for(const type of ['جنائي','جنائى','جزائي']){
+  assert.equal(run('analyze(text,"").type',{text:'نوع القضية: '+type}),'جزائي');
+  assert.equal(run('courtNarrative(text,"",{ocr:true}).values.type',{text:minutes.replace('التجاري',type)}),'جزائي');
+ }
+});
+test('specific criminal party labels preserve distinct roles and flag ambiguity',()=>{
+ const vars={text:'الشاكي: علي التجريبي\nالمتهم: ناصر التجريبي\nالمشكو في حقه: سامر التجريبي'};
+ assert.deepEqual(run('structuredFormFields([text],"accused").values',vars),{client:'ناصر التجريبي',opponent:'علي التجريبي'});
+ assert.deepEqual(run('structuredFormFields([text],"complainedAgainst").values',vars),{client:'سامر التجريبي',opponent:'علي التجريبي'});
+ const c=run('structuredFormFields([text],"complainant")',vars);
+ assert.equal(c.values.client,'علي التجريبي');assert(!c.values.opponent);assert(c.conflicts.includes('opponent'));
+});

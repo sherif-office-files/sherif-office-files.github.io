@@ -315,3 +315,31 @@ test('the same case number, type and court appear together in every case view, i
   await p.locator(`${alerts} .record`).filter({hasText:ref}).locator('[data-act=caseletter]').click();
   await identity('#app .case-identity');
 });
+
+test('criminal types display as جزائي without changing legacy records; explicit roles guide document import', async t => {
+  const p = await using(t);
+  const before = { id: 'legacy-demo', number: 1, ref: '01234/2026', clientId: 'demo-party', type: 'جنائي', stage: '', caseClassVersion: 1, files: [], history: [{date:'2026-12-19',type:'جنائي'}], decision:'ملاحظة قديمة', status:'في انتظار الحكم', stamp:'2026-12-19T00:00:00Z' };
+  await p.evaluate(async c => runTx(['clients','cases'],'readwrite',tx=>{
+    tx.objectStore('clients').put({id:c.clientId,name:'موكّل تجريبي'});
+    tx.objectStore('cases').put(c);
+  }),before);
+  await p.reload(); await waitFor(p, '#app h1');
+  assert.deepEqual(await p.evaluate(() => readAll('cases')), [before]);
+  await onClick(p, 'cases', '#nav'); await has(p, '#list .case-meta', 'جزائي');
+  assert.doesNotMatch(await dl(p,'sheet'), /جنائي/);
+  await onClick(p, 'open', '#list'); await has(p, '#app section:last-child', 'جزائي');
+  await onClick(p, 'edit', '#app');
+  assert.equal(await p.locator('#f_type').inputValue(), 'جزائي');
+  assert.equal(await p.locator('#f_type option').filter({hasText:'جنائي'}).count(),0);
+  const roles = await p.locator('#role option').allTextContents();
+  assert.deepEqual(roles.slice(-3), ['متهم','الشاكي','المشكو في حقه']);
+  await p.locator('#f_action').fill('متابعة تجريبية'); await commit(p);
+  assert.equal(await p.evaluate(async () => (await readAll('cases'))[0].type), before.type);
+  await onClick(p,'new','#nav');
+  await p.locator('#role').selectOption('complainedAgainst');
+  await upload(p, '#upload', 'complaint.txt', 'رقم الشكوى: 87654/2026\nنوع القضية: جنائى\nالمشكو في حقه: شخص تجريبي\nالشاكي: طرف تجريبي\nالمتهم: شخص مختلف');
+  await p.locator('#msg').filter({hasText:'تمت قراءة المستند'}).waitFor();
+  assert.equal(await p.locator('#f_type').inputValue(), 'جزائي');
+  assert.equal(await p.locator('#f_client').inputValue(), 'شخص تجريبي');
+  assert.equal(await p.locator('#f_opponent').inputValue(), 'طرف تجريبي');
+});
